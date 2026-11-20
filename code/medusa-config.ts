@@ -50,7 +50,6 @@ module.exports = defineConfig({
       },
     },
     // EMAIL MODULE
-
     {
       resolve: "@medusajs/medusa/notification",
       options: {
@@ -75,6 +74,13 @@ module.exports = defineConfig({
             },
           },
         ],
+      },
+    },
+    // REDIS MODULE
+    {
+      resolve: "@medusajs/medusa/event-bus-redis",
+      options: {
+        redisUrl: process.env.EVENTS_REDIS_URL,
       },
     },
   ],
