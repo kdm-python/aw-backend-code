@@ -12,22 +12,9 @@ module.exports = defineConfig({
       authCors: process.env.AUTH_CORS!,
       jwtSecret: process.env.JWT_SECRET,
       cookieSecret: process.env.COOKIE_SECRET,
-      ...(process.env.AW_AUTH_ENABLED === "true" ? {
-        authMethodsPerActor: { user: ["emailpass"], customer: ["emailpass", "aw-authentik"] },
-      } : {}),
     },
   },
   modules: [
-    ...(process.env.AW_AUTH_ENABLED === "true" ? [{
-      resolve: "@medusajs/medusa/auth",
-      options: { providers: [
-        { resolve: "@medusajs/medusa/auth-emailpass", id: "emailpass" },
-        { resolve: "./src/modules/aw-customer-auth", id: "aw-authentik", options: {
-          serviceUrl: process.env.AW_AUTH_SERVICE_URL,
-          connectorSecret: process.env.AW_AUTH_CONNECTOR_SECRET,
-        } },
-      ] },
-    }] : []),
     // FILE MODULE
     {
       resolve: "@medusajs/medusa/file",
