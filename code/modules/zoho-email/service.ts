@@ -83,7 +83,7 @@ class ZohoMailProviderService extends AbstractNotificationProviderService {
       html = "<h2>Andy's Watches</h2><p>Email is working!</p>";
       text = "Email is working!";
     } else if (
-      ["order-confirmation", "order-dispatched"].includes(notification.template) &&
+      ["order-confirmation", "order-dispatched", "order-placed-staff"].includes(notification.template) &&
       notification.content?.subject &&
       notification.content?.html
     ) {

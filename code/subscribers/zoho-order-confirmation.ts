@@ -20,7 +20,7 @@ const escapeHtml = (value: unknown): string =>
 
 console.log("*** [Zoho] Subscriber module loaded");
 
-export default async function zohoPaymentCapturedHandler({
+export default async function zohoOrderPlacedHandler({
   event: { data },
   container,
 }: SubscriberArgs<{ id: string }>) {
@@ -29,23 +29,12 @@ export default async function zohoPaymentCapturedHandler({
   const query = container.resolve(ContainerRegistrationKeys.QUERY);
   const logger = container.resolve(ContainerRegistrationKeys.LOGGER);
   const notificationService = container.resolve(Modules.NOTIFICATION);
-  const paymentId = data.id;
-
-  logger.info(`*** [Zoho Mail] Payment captured event: ${paymentId}`);
-
-  const { data: payments } = await query.graph({
-    entity: "payment",
-    fields: ["id", "payment_collection.order.id"],
-    filters: { id: paymentId },
-  });
-
-  // const orderId = payments[0]?.payment_collection?.order?.id;
   const orderId = data.id;
 
   if (!orderId) {
     throw new MedusaError(
-      MedusaError.Types.NOT_FOUND,
-      `No order found for captured payment ${paymentId}`,
+      MedusaError.Types.INVALID_DATA,
+      "Order placed event is missing an order ID",
     );
   }
 
@@ -60,7 +49,7 @@ export default async function zohoPaymentCapturedHandler({
       "currency_code",
       "total",
       "items.*",
-      "shipping_address.first_name",
+      "shipping_address.*",
     ],
     filters: {
       id: orderId,
@@ -70,7 +59,7 @@ export default async function zohoPaymentCapturedHandler({
   if (!order) {
     throw new MedusaError(
       MedusaError.Types.NOT_FOUND,
-      `Order ${orderId} not found for captured payment ${paymentId}`,
+      `Order ${orderId} not found`,
     );
   }
 
@@ -155,39 +144,97 @@ export default async function zohoPaymentCapturedHandler({
     </html>
   `;
 
-  const idempotencyKey = `zoho-order-confirmation-${order.id}`;
-  // The 2.17.0 public filter type omits idempotency_key, but the module supports it.
-  const notificationFilter = {
-    channel: "email",
-    idempotency_key: idempotencyKey,
+  const address = order.shipping_address;
+  const fullName = [address?.first_name, address?.last_name]
+    .filter(Boolean)
+    .join(" ") || "Customer";
+  const shippingAddress = [
+    address?.company,
+    address?.address_1,
+    address?.address_2,
+    address?.city,
+    address?.province,
+    address?.postal_code,
+    address?.country_code?.toUpperCase(),
+  ].filter(Boolean).join(", ");
+  const customerDetails = [
+    fullName,
+    order.email,
+    address?.phone,
+    shippingAddress,
+  ].filter(Boolean);
+  const staffHtml = `
+    <!DOCTYPE html>
+    <html lang="en">
+      <body style="margin:0;background:#f5f5f5;padding:30px 15px;font-family:Arial,sans-serif">
+        <div style="max-width:600px;margin:auto;background:white;padding:30px">
+          <h1>Andy's Watches</h1>
+          <h2>New order #${escapeHtml(order.display_id)}</h2>
+          <h3>Customer details</h3>
+          <p>${customerDetails.map(escapeHtml).join("<br>")}</p>
+          <h3>Order items</h3>
+          <table style="width:100%;border-collapse:collapse">${itemsHtml}</table>
+          <p style="text-align:right;font-size:18px">
+            <strong>Total: ${formatMoney(Number(order.total ?? 0))}</strong>
+          </p>
+        </div>
+      </body>
+    </html>
+  `;
+  const itemsText = (order.items || [])
+    .filter((item) => item != null)
+    .map((item) => `${item.title} × ${item.quantity}: ${formatMoney(Number(item.total ?? 0))}`)
+    .join("\n");
+  const staffContent = {
+    subject: `Andy's Watches - New order #${order.display_id}`,
+    html: staffHtml,
+    text: `New order #${order.display_id}\n\nCustomer details:\n${customerDetails.join("\n")}\n\nOrder items:\n${itemsText}\n\nTotal: ${formatMoney(Number(order.total ?? 0))}`,
   };
-  const [existingNotification] =
-    await notificationService.listNotifications(notificationFilter);
+  const recipients = [
+    {
+      to: order.email,
+      template: "order-confirmation",
+      idempotencyKey: `zoho-order-confirmation-${order.id}`,
+      content: {
+        subject: `Andy's Watches - Order #${order.display_id}`,
+        html,
+        text: `Hi ${customerName},\n\nThank you for your order #${order.display_id}!\nWe've received your order and will let you know when it's been dispatched.\n\nTotal: ${formatMoney(Number(order.total ?? 0))}\n\nIf you have any questions, simply reply to this email.\n\nAndy's Watches`,
+      },
+    },
+    ...["kyle.marden@yahoo.co.uk", "andy@andyswatches.com"].map((to) => ({
+      to,
+      template: "order-placed-staff",
+      idempotencyKey: `zoho-order-placed-staff-${order.id}-${to}`,
+      content: staffContent,
+    })),
+  ];
 
-  if (existingNotification && existingNotification.status !== "failure") {
-    logger.info(
-      `[Zoho Mail] Confirmation already requested for order ${orderId}`,
-    );
-    return;
+  for (const recipient of recipients) {
+    const notificationFilter = {
+      channel: "email",
+      idempotency_key: recipient.idempotencyKey,
+    };
+    const [existingNotification] =
+      await notificationService.listNotifications(notificationFilter);
+
+    if (existingNotification && existingNotification.status !== "failure") {
+      continue;
+    }
+
+    await notificationService.createNotifications({
+      // Reuse the existing ID when retrying a failed notification.
+      ...(existingNotification ? { id: existingNotification.id } : {}),
+      to: recipient.to,
+      channel: "email",
+      template: recipient.template,
+      content: recipient.content,
+      resource_id: order.id,
+      resource_type: "order",
+      idempotency_key: recipient.idempotencyKey,
+    });
   }
 
-  await notificationService.createNotifications({
-    // Medusa 2.17.0 needs the existing ID to update a failed notification on retry.
-    ...(existingNotification ? { id: existingNotification.id } : {}),
-    to: order.email,
-    channel: "email",
-    template: "order-confirmation",
-    content: {
-      subject: `Andy's Watches - Order #${order.display_id}`,
-      html,
-      text: `Hi ${customerName},\n\nThank you for your order #${order.display_id}!\nWe've received your order and will let you know when it's been dispatched.\n\nTotal: ${formatMoney(Number(order.total ?? 0))}\n\nIf you have any questions, simply reply to this email.\n\nAndy's Watches`,
-    },
-    resource_id: order.id,
-    resource_type: "order",
-    idempotency_key: idempotencyKey,
-  });
-
-  logger.info(`[Zoho Mail] Order confirmation sent for order ${orderId}`);
+  logger.info(`[Zoho Mail] Order emails requested for order ${orderId}`);
 }
 
 export const config: SubscriberConfig = {

@@ -1,7 +1,7 @@
 import handler, { config } from "../../../subscribers/zoho-order-confirmation";
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils";
 
-describe("Zoho payment capture confirmation", () => {
+describe("Zoho order placed emails", () => {
   function setup(existingNotifications: object[] = []) {
     const order = {
       id: "order_123",
@@ -9,21 +9,19 @@ describe("Zoho payment capture confirmation", () => {
       email: "customer@example.com",
       currency_code: "gbp",
       total: 125,
-      shipping_address: { first_name: "Andy & Co" },
+      shipping_address: {
+        first_name: "Andy & Co",
+        last_name: "Smith",
+        phone: "01234567890",
+        address_1: "1 Watch Lane",
+        city: "London",
+        postal_code: "SW1A 1AA",
+        country_code: "gb",
+      },
       items: [{ title: "Watch <special>", quantity: 1, total: 125 }],
     };
     const query = {
-      graph: jest
-        .fn()
-        .mockResolvedValueOnce({
-          data: [
-            {
-              id: "pay_123",
-              payment_collection: { order: { id: order.id } },
-            },
-          ],
-        })
-        .mockResolvedValueOnce({ data: [order] }),
+      graph: jest.fn().mockResolvedValue({ data: [order] }),
     };
     const notifications = {
       listNotifications: jest.fn().mockResolvedValue(existingNotifications),
@@ -35,30 +33,40 @@ describe("Zoho payment capture confirmation", () => {
       [Modules.NOTIFICATION]: notifications,
     };
     const args = {
-      event: { data: { id: "pay_123" } },
+      event: { data: { id: "order_123" } },
       container: { resolve: (key: string) => services[key] },
     } as unknown as Parameters<typeof handler>[0];
     return { args, query, notifications };
   }
 
-  it("resolves the captured payment to its order and sends escaped HTML", async () => {
+  it("sends the customer confirmation and both staff emails with order details", async () => {
     const { args, query, notifications } = setup();
-    expect(config.event).toBe("payment.captured");
+    expect(config.event).toBe("order.placed");
     await handler(args);
-    expect(query.graph).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        entity: "payment",
-        filters: { id: "pay_123" },
-      }),
+    expect(query.graph).toHaveBeenCalledTimes(1);
+    expect(query.graph).toHaveBeenCalledWith(
+      expect.objectContaining({ entity: "order", filters: { id: "order_123" } }),
     );
-    expect(query.graph).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        entity: "order",
-        filters: { id: "order_123" },
-      }),
-    );
+    expect(notifications.createNotifications).toHaveBeenCalledTimes(3);
+    for (const to of ["kyle.marden@yahoo.co.uk", "andy@andyswatches.com"]) {
+      expect(notifications.createNotifications).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to,
+          template: "order-placed-staff",
+          idempotency_key: `zoho-order-placed-staff-order_123-${to}`,
+          content: {
+            subject: "Andy's Watches - New order #1001",
+            html: expect.stringContaining("Andy &amp; Co Smith"),
+            text: expect.stringContaining("customer@example.com"),
+          },
+        }),
+      );
+    }
+    const staffContent = notifications.createNotifications.mock.calls[1][0].content;
+    expect(staffContent.html).toContain("Watch &lt;special&gt;");
+    expect(staffContent.text).toContain("Watch <special> × 1: £125.00");
+    expect(staffContent.text).toContain("01234567890");
+    expect(staffContent.text).toContain("1 Watch Lane, London, SW1A 1AA, GB");
     expect(notifications.createNotifications).toHaveBeenCalledWith(
       expect.objectContaining({
         to: "customer@example.com",
@@ -82,6 +90,29 @@ describe("Zoho payment capture confirmation", () => {
     expect(notifications.createNotifications).not.toHaveBeenCalled();
   });
 
+  it("sends missing staff notifications when the customer confirmation already succeeded", async () => {
+    const { args, notifications } = setup();
+    notifications.listNotifications
+      .mockResolvedValueOnce([{ id: "customer_noti", status: "success" }]);
+    await handler(args);
+    expect(notifications.createNotifications).toHaveBeenCalledTimes(2);
+    expect(notifications.createNotifications.mock.calls.map(([notification]) => notification.to))
+      .toEqual(["kyle.marden@yahoo.co.uk", "andy@andyswatches.com"]);
+  });
+
+  it("retries only the failed staff email after a partial success", async () => {
+    const { args, notifications } = setup();
+    notifications.listNotifications
+      .mockResolvedValueOnce([{ id: "customer_noti", status: "success" }])
+      .mockResolvedValueOnce([{ id: "kyle_noti", status: "success" }])
+      .mockResolvedValueOnce([{ id: "andy_noti", status: "failure" }]);
+    await handler(args);
+    expect(notifications.createNotifications).toHaveBeenCalledTimes(1);
+    expect(notifications.createNotifications).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "andy_noti", to: "andy@andyswatches.com" }),
+    );
+  });
+
   it("reuses the existing notification ID when retrying a failure", async () => {
     const { args, notifications } = setup([
       { id: "noti_123", status: "failure" },
@@ -92,11 +123,11 @@ describe("Zoho payment capture confirmation", () => {
     );
   });
 
-  it("fails clearly when the payment has no linked order", async () => {
+  it("fails clearly when the order does not exist", async () => {
     const { args, query, notifications } = setup();
     query.graph.mockReset().mockResolvedValue({ data: [] });
     await expect(handler(args)).rejects.toThrow(
-      "No order found for captured payment pay_123",
+      "Order order_123 not found",
     );
     expect(notifications.createNotifications).not.toHaveBeenCalled();
   });
