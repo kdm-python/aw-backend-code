@@ -6,6 +6,17 @@ module.exports = defineConfig({
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL,
     redisUrl: process.env.REDIS_URL,
+
+    // Allow HTTP session cookies for local staging
+    ...(process.env.COOKIE_SECURE === "false"
+      ? {
+          cookieOptions: {
+            secure: false,
+            sameSite: "lax" as const,
+          },
+        }
+      : {}),
+
     http: {
       storeCors: process.env.STORE_CORS!,
       adminCors: process.env.ADMIN_CORS!,
