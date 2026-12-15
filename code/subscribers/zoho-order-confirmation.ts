@@ -18,7 +18,7 @@ const escapeHtml = (value: unknown): string =>
     return chars[char];
   });
 
-console.log("*** [Zoho] Subscriber module loaded");
+console.log("*** [Zoho] Subscriber module loaded ***");
 
 export default async function zohoOrderPlacedHandler({
   event: { data },
@@ -145,9 +145,9 @@ export default async function zohoOrderPlacedHandler({
   `;
 
   const address = order.shipping_address;
-  const fullName = [address?.first_name, address?.last_name]
-    .filter(Boolean)
-    .join(" ") || "Customer";
+  const fullName =
+    [address?.first_name, address?.last_name].filter(Boolean).join(" ") ||
+    "Customer";
   const shippingAddress = [
     address?.company,
     address?.address_1,
@@ -156,7 +156,9 @@ export default async function zohoOrderPlacedHandler({
     address?.province,
     address?.postal_code,
     address?.country_code?.toUpperCase(),
-  ].filter(Boolean).join(", ");
+  ]
+    .filter(Boolean)
+    .join(", ");
   const customerDetails = [
     fullName,
     order.email,
@@ -183,7 +185,10 @@ export default async function zohoOrderPlacedHandler({
   `;
   const itemsText = (order.items || [])
     .filter((item) => item != null)
-    .map((item) => `${item.title} × ${item.quantity}: ${formatMoney(Number(item.total ?? 0))}`)
+    .map(
+      (item) =>
+        `${item.title} × ${item.quantity}: ${formatMoney(Number(item.total ?? 0))}`,
+    )
     .join("\n");
   const staffContent = {
     subject: `Andy's Watches - New order #${order.display_id}`,
